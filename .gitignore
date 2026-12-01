@@ -1,0 +1,8 @@
+.env
+.venv/
+__pycache__/
+results/
+node_modules/
+.deepeval/
+.env.example
+.streamlit/secrets.toml

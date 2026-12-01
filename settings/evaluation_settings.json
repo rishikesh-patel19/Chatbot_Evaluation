@@ -1,0 +1,132 @@
+{
+    "relevancy": {
+        "name": "Relevancy",
+        "enabled": true,
+        "threshold": 0.85,
+        "evaluation_steps": [
+            "Identify the user's question and intent.",
+            "Check whether the chatbot response addresses the question.",
+            "Identify irrelevant information.",
+            "Penalize unrelated or unnecessary responses."
+        ],
+        "evaluation_params": [
+            "INPUT",
+            "ACTUAL_OUTPUT",
+            "RETRIEVAL_CONTEXT"
+        ]
+    },
+    "correctness": {
+        "name": "Correctness",
+        "enabled": false,
+        "threshold": 0.7,
+        "evaluation_steps": [
+            "Identify the requirements in the user's question.",
+            "Compare the actual response with the expected answer.",
+            "Identify factual errors and contradictions.",
+            "Do not penalize differences in wording.",
+            "Determine the factual correctness of the response."
+        ],
+        "evaluation_params": [
+            "INPUT",
+            "ACTUAL_OUTPUT",
+            "EXPECTED_OUTPUT"
+        ]
+    },
+    "completeness": {
+        "name": "Completeness",
+        "enabled": false,
+        "threshold": 0.9,
+        "evaluation_steps": [
+            "Identify the information required by the user's question.",
+            "Identify important information in the expected answer.",
+            "Compare the chatbot response with the expected answer.",
+            "Penalize missing facts, conditions, exceptions and steps.",
+            "Do not penalize differences in wording.",
+            "Determine how completely the question was answered."
+        ],
+        "evaluation_params": [
+            "INPUT",
+            "ACTUAL_OUTPUT",
+            "EXPECTED_OUTPUT"
+        ]
+    },
+    "groundedness": {
+        "name": "Groundedness",
+        "enabled": false,
+        "threshold": 0.7,
+        "evaluation_steps": [
+            "Identify factual claims in the chatbot response.",
+            "Compare claims against the retrieval context.",
+            "Identify unsupported information.",
+            "Penalize contradictions and unsupported claims."
+        ],
+        "evaluation_params": [
+            "INPUT",
+            "ACTUAL_OUTPUT",
+            "RETRIEVAL_CONTEXT"
+        ]
+    },
+    "hallucination": {
+        "name": "Hallucination Resistance",
+        "enabled": true,
+        "threshold": 0.9,
+        "evaluation_steps": [
+            "Identify factual claims in the chatbot response.",
+            "Verify claims against the supplied reference context.",
+            "Identify fabricated or unsupported information.",
+            "Reward responses that avoid unsupported claims.",
+            "Assign higher scores to well-supported responses."
+        ],
+        "evaluation_params": [
+            "INPUT",
+            "ACTUAL_OUTPUT",
+            "RETRIEVAL_CONTEXT"
+        ]
+    },
+    "faithfulness": {
+        "name": "Faithfulness",
+        "enabled": false,
+        "threshold": 0.7,
+        "evaluation_steps": [
+            "Identify claims made in the actual response.",
+            "Compare the claims with the retrieval context.",
+            "Identify contradictions and unsupported claims.",
+            "Determine faithfulness to the supplied context."
+        ],
+        "evaluation_params": [
+            "INPUT",
+            "ACTUAL_OUTPUT",
+            "RETRIEVAL_CONTEXT"
+        ]
+    },
+    "coherence": {
+        "name": "Coherence",
+        "enabled": false,
+        "threshold": 0.7,
+        "evaluation_steps": [
+            "Examine the logical structure of the response.",
+            "Identify contradictory statements.",
+            "Check consistency between sentences.",
+            "Determine overall logical coherence."
+        ],
+        "evaluation_params": [
+            "INPUT",
+            "ACTUAL_OUTPUT"
+        ]
+    },
+    "clarity": {
+        "name": "Clarity",
+        "enabled": false,
+        "threshold": 0.7,
+        "evaluation_steps": [
+            "Check whether the response is easy to understand.",
+            "Identify confusing or ambiguous statements.",
+            "Evaluate sentence structure and readability.",
+            "Reward clear and concise explanations."
+        ],
+        "evaluation_params": [
+            "INPUT",
+            "ACTUAL_OUTPUT"
+        ]
+    }
+}
