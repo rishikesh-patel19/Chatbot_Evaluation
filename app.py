@@ -1,10 +1,14 @@
+from failure_analysis import recovery
 from html_report import generate_html_report
 import streamlit.components.v1 as components
 import streamlit as st
 import pandas as pd
 
 
-from evaluator import evaluate_dataset
+from evaluator import evaluate_dataset, normalize_context
+from copy import deepcopy
+import hashlib
+from metric_recommender import recommend
 
 from model_factory import (
     PROVIDERS,
@@ -207,7 +211,7 @@ with quality:
 
             PROVIDERS,
 
-            default=[],
+            default=["Groq"],
 
             key="judge_providers_groq"
         )
@@ -266,69 +270,11 @@ with quality:
     # DISPLAY APPLIED SETTINGS
     # --------------------------------------
 
-    st.subheader("3. Evaluation configuration")
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Selected metrics", len(selected))
-    c2.metric("Runs per metric", execution_settings["number_of_runs"])
-    c3.metric("Passing threshold", f"{execution_settings['common_threshold']:.2f}" if execution_settings["use_common_threshold"] else "Per metric")
-
-    
-    configuration = [
-
-        {
-            "Metric": settings[key]["name"],
-
-            "Threshold": (
-
-                execution_settings["common_threshold"]
-
-                if execution_settings["use_common_threshold"]
-
-                else settings[key]["threshold"]
-            ),
-
-            "Execution Steps": len(
-                settings[key]["evaluation_steps"]
-            ),
-
-            "Number of Runs": (
-                execution_settings["number_of_runs"]
-            ),
-
-            "Aggregation": "Average"
-        }
-
-        for key in selected
-    ]
-
-    if configuration:
-
-        with st.expander("View applied metric configuration"):
-            st.dataframe(
-
-            pd.DataFrame(configuration),
-
-            hide_index=True,
-
-            use_container_width=True
-        )
-
-    else:
-
-        st.warning(
-            "No metrics selected. Open Settings."
-        )
-
-    st.caption(
-        "To modify metrics, execution steps or thresholds, "
-        "use the Settings button."
-    )
-
     # --------------------------------------
     # GENERATE CHATBOT RESPONSES
     # --------------------------------------
 
-    st.subheader("4. Prepare test dataset")
+    st.subheader("3. Prepare test dataset")
     if mode != "CSV dataset":
 
         question = (
@@ -387,6 +333,7 @@ with quality:
 
     if not target.empty:
 
+        st.subheader("4. Preview dataset")
         st.success(f"{len(target)} test cases ready")
         with st.expander("Preview test dataset"):
             st.dataframe(
@@ -396,12 +343,151 @@ with quality:
             use_container_width=True
         )
 
+    # Each row has its own metric selection; duplicate IDs stay independent.
+    st.subheader("5. Select test cases and metrics")
+    selected_pairs = {}
+    selected = []
+    if not target.empty:
+        signature = hashlib.sha256((mode + target.to_json(orient="split", default_handler=str) + str(settings)).encode()).hexdigest()[:16]
+        if st.session_state.get("metric_ui_signature") != signature:
+            clear_report()
+            st.session_state.metric_ui_signature = signature
+        rows = target.fillna("").to_dict("records")
+        keys = list(settings)
+        eligibility = {}
+        for i, row in enumerate(rows):
+            for key, config in settings.items():
+                params = set(config["evaluation_params"])
+                missing = []
+                for field in ("question", "actual_output"):
+                    if not str(row.get(field, "")).strip():
+                        missing.append(field)
+                if "EXPECTED_OUTPUT" in params and not str(row.get("expected_output", "")).strip():
+                    missing.append("expected output")
+                if "RETRIEVAL_CONTEXT" in params and not normalize_context(row.get("retrieval_context", "")):
+                    missing.append("retrieval context")
+                unsupported = params - {"INPUT", "ACTUAL_OUTPUT", "EXPECTED_OUTPUT", "RETRIEVAL_CONTEXT"}
+                missing.extend(sorted(unsupported))
+                eligibility[i, key] = missing
+
+        def case_key(i):
+            return f"matrix_case_{signature}_{i}"
+
+        def metric_key(i, key):
+            return f"matrix_metric_{signature}_{i}_{key}"
+
+        recommendations = [recommend(row.get("question", ""), [k for k in keys if not eligibility[i,k]]) for i,row in enumerate(rows)]
+
+        def defaults(i):
+            return recommendations[i][2]
+
+        def select_bulk(action):
+            for i in range(len(rows)):
+                st.session_state[case_key(i)] = action != "clear"
+                st.session_state[metric_key(i, "selection")] = (
+                    [key for key in keys if not eligibility[i, key]] if action == "all"
+                    else defaults(i) if action == "smart" else []
+                )
+            clear_report()
+
+        st.caption("Recommended metrics are selected automatically. Edit any case to customize its evaluation.")
+        left, middle, right = st.columns(3)
+        left.button("Smart selection", on_click=select_bulk, args=("smart",), use_container_width=True)
+        middle.button("All suitable", on_click=select_bulk, args=("all",), use_container_width=True)
+        right.button("Clear all", on_click=select_bulk, args=("clear",), use_container_width=True)
+        for i, row in enumerate(rows):
+            suitable = [key for key in keys if not eligibility[i, key]]
+            case_id = str(row.get("id") or f"TC{i+1:02}")
+            kind, reason, recommended = recommendations[i]
+            with st.container(border=True):
+                left, right = st.columns([3, 2])
+                with left:
+                    active = st.checkbox(f"{case_id} — {row.get('question', '')}", value=True, key=case_key(i), on_change=clear_report, disabled=not suitable)
+                    st.caption(kind)
+                with right:
+                    selection_key = metric_key(i, "selection")
+                    current = st.session_state.get(selection_key, recommended)
+                    st.write(", ".join(settings[k]["name"] for k in current if k in suitable) or "No metrics selected")
+                    st.caption(f"{len(current)} selected · {len(suitable)} suitable")
+                with st.expander("Edit metrics / Why these metrics?"):
+                    st.caption("Recommended: " + (", ".join(settings[k]["name"] for k in recommended) or "None"))
+                    st.write(reason)
+                    st.caption("Recommendations are heuristic, not measured rankings.")
+                    chosen = st.multiselect(f"Metrics for {case_id}", options=suitable, default=recommended, format_func=lambda k: settings[k]["name"], key=selection_key, on_change=clear_report, disabled=not active or not suitable)
+                    for key in keys:
+                        if eligibility[i,key]:
+                            st.caption(f"{settings[key]['name']} — unavailable: {', '.join(eligibility[i,key])}")
+                    if not suitable:
+                        st.info("Provide a question and a generated response to enable evaluation.")
+                if active and chosen:
+                    selected_pairs[i] = [k for k in chosen if k in suitable]
+        selected = [key for key in keys if any(key in chosen for chosen in selected_pairs.values())]
+    else:
+        st.info("Prepare a dataset to select test cases and metrics.")
+
+    pair_count = sum(map(len, selected_pairs.values()))
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Cases to evaluate", len(selected_pairs))
+    c2.metric("Selected case-metric pairs", pair_count)
+    c3.metric("Runs per metric", execution_settings["number_of_runs"])
+
+    configuration = [
+
+        {
+            "Metric": settings[key]["name"],
+
+            "Threshold": (
+
+                execution_settings["common_threshold"]
+
+                if execution_settings["use_common_threshold"]
+
+                else settings[key]["threshold"]
+            ),
+
+            "Execution Steps": len(
+                settings[key]["evaluation_steps"]
+            ),
+
+            "Number of Runs": (
+                execution_settings["number_of_runs"]
+            ),
+
+            "Aggregation": "Average"
+        }
+
+        for key in selected
+    ]
+
+    if configuration:
+
+        with st.expander("View applied metric configuration"):
+            st.dataframe(
+
+            pd.DataFrame(configuration),
+
+            hide_index=True,
+
+            use_container_width=True
+        )
+
+    else:
+
+        st.warning(
+            "Select at least one suitable metric."
+        )
+
+    st.caption(
+        "To modify metric criteria, execution steps or thresholds, "
+        "use the Settings button."
+    )
+
     # --------------------------------------
     # EXECUTE EVALUATION
     # --------------------------------------
 
-    st.subheader("5. Run evaluation")
-    st.caption(f"Planned metric executions: {len(target) * len(selected) * execution_settings['number_of_runs'] * len(providers)}")
+    st.subheader("6. Run evaluation")
+    st.caption(f"Planned metric executions: {pair_count * execution_settings['number_of_runs'] * len(providers)}")
     if st.button(
 
         "Run Evaluation",
@@ -410,7 +496,7 @@ with quality:
 
         disabled=(
 
-            target.empty
+            not selected_pairs
 
             or not selected
 
@@ -438,16 +524,19 @@ with quality:
                         model
                     )
 
-                    report = evaluate_dataset(
-                        df=target,
-                        judge=judge,
-                        judge_label=f"{provider}/{model}",
-                        settings=settings,
-                        execution_settings=execution_settings
-                    )
-
-                    if report is not None and not report.empty:
-                        reports.append(report)
+                    for position, chosen in selected_pairs.items():
+                        run_settings = deepcopy(settings)
+                        for key, config in run_settings.items():
+                            config["enabled"] = key in chosen
+                        report = evaluate_dataset(
+                            df=target.iloc[[position]].copy(),
+                            judge=judge,
+                            judge_label=f"{provider}/{model}",
+                            settings=run_settings,
+                            execution_settings=execution_settings
+                        )
+                        if report is not None and not report.empty:
+                            reports.append(report)
 
             except Exception as error:
 
@@ -475,9 +564,9 @@ with quality:
 
     if st.session_state.get("report") is not None and not st.session_state.report.empty:
 
-        report = st.session_state.report
+        report = st.session_state.report.drop(columns=["standard_deviation"], errors="ignore")
 
-        st.subheader("6. Evaluation results")
+        st.subheader("7. Evaluation results")
 
         passed = (
             report["status"] == "PASS"
@@ -532,13 +621,7 @@ with quality:
             if not chart_data.empty:
                 st.bar_chart(chart_data.groupby("metric")["average_score"].mean())
                 st.caption("Mean across completed test-case results; individual PASS/FAIL remains based on each metric threshold.")
-        st.subheader("Evaluation Debug Information")
-
-        st.dataframe(
-            report,
-            use_container_width=True,
-            hide_index=True
-        )
+        st.subheader("Evaluation results and failure analysis")
         run_columns = [
 
             f"run_{i}_score"
@@ -565,7 +648,6 @@ with quality:
 
             "threshold",
 
-            "standard_deviation",
 
             "pass_rate",
 
@@ -581,14 +663,35 @@ with quality:
             if column in report.columns
         ]
 
-        st.dataframe(
-
-            report[available_columns],
-
-            hide_index=True,
-
-            use_container_width=True
+        # One native results table; select a failed row to inspect its analysis.
+        display = report[available_columns].reset_index(drop=True).copy()
+        display["analysis"] = report["status"].reset_index(drop=True).map(
+            lambda status: "View failure analysis" if status == "FAIL" else "—"
         )
+        event = st.dataframe(
+            display,
+            hide_index=True,
+            use_container_width=True,
+            key="evaluation_results_selection",
+            on_select="rerun",
+            selection_mode="single-row",
+        )
+        st.caption("Select a failed row to view its reason and corrective action.")
+        if event.selection.rows:
+            position = event.selection.rows[0]
+            if 0 <= position < len(report):
+                row = report.iloc[position]
+                if row.get("status") == "FAIL":
+                    with st.container(border=True):
+                        st.markdown("**Failure analysis**")
+                        st.write(f"{row.get('id', '')} · {row.get('metric', '')} · {row.get('evaluator', '')}")
+                        for label, field in [("Question", "question"), ("Actual response", "actual_output"), ("Expected answer", "expected_output"), ("Judge reasoning", "reason")]:
+                            value = row.get(field, "")
+                            if pd.notna(value) and str(value).strip():
+                                st.markdown(f"**{label}**")
+                                st.text(str(value))
+                        st.markdown("**Recommended corrective action**")
+                        st.write(recovery(row))
 
         with st.expander(
             "View Detailed Evaluation Report"
@@ -612,6 +715,8 @@ with quality:
     # ==========================================
 
     report = st.session_state.get("report")
+    if report is not None:
+        report = report.drop(columns=["standard_deviation"], errors="ignore")
 
     if report is not None and not report.empty:
 

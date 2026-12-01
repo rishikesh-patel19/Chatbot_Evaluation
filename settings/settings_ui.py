@@ -53,37 +53,13 @@ def show_settings():
     # 1. SELECT METRICS
     # ==========================================
 
-    st.subheader("1. Choose metrics")
-
-    selected = st.multiselect(
-
-        "Metrics to evaluate",
-
-        options=list(draft.keys()),
-
-        default=[
-            key
-            for key, value in draft.items()
-            if value["enabled"]
-        ],
-
-        format_func=lambda key: draft[key]["name"],
-
-        key=widget_key("selected")
-    )
-
-    for key in draft:
-
-        draft[key]["enabled"] = key in selected
-
-    st.divider()
-
+    st.info("Select test cases and metrics on the main dashboard. Configure how metrics are evaluated here.")
 
     # ==========================================
     # 2. EXECUTION SETTINGS
     # ==========================================
 
-    st.subheader("2. Scoring and execution")
+    st.subheader("1. Scoring and execution")
 
     execution_config["number_of_runs"] = st.number_input(
 
@@ -163,38 +139,34 @@ def show_settings():
     # TOTAL EXECUTIONS
     # ------------------------------------------
 
-    total_executions = (
-        len(selected)
-        * execution_config["number_of_runs"]
-    )
-
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric(
-        "Selected Metrics",
-        len(selected)
-    )
-
-    col2.metric(
-        "Runs per Metric",
-        execution_config["number_of_runs"]
-    )
-
-    col3.metric(
-        "Runs per Test Case",
-        total_executions
-    )
-
     st.divider()
-
 
     # ==========================================
     # 3. CUSTOMIZE GEVAL CONFIGURATION
     # ==========================================
 
-    st.subheader("3. Advanced metric configuration")
+    st.subheader("2. Advanced metric configuration")
 
-    for key in selected:
+    additions_key = widget_key("custom_additions")
+    draft.update(deepcopy(st.session_state.get(additions_key, {})))
+    with st.expander("Create custom metric"):
+        custom_name = st.text_input("Metric name", key=widget_key("custom_name"))
+        if st.button("Add custom metric", key=widget_key("add_custom")):
+            name = custom_name.strip()
+            if not name or any(c["name"].casefold() == name.casefold() for c in draft.values()):
+                st.error("Enter a unique, non-empty metric name.")
+            else:
+                import uuid
+                key = "custom_" + uuid.uuid4().hex
+                config = {"name": name, "enabled": False, "threshold": 0.7,
+                          "evaluation_params": ["INPUT", "ACTUAL_OUTPUT"],
+                          "evaluation_steps": ["Evaluate the response against the metric criteria."]}
+                st.session_state.setdefault(additions_key, {})[key] = config
+                draft[key] = deepcopy(config)
+                st.success("Metric added. Edit its criteria below before applying settings.")
+
+
+    for key in draft:
 
         config = draft[key]
 
@@ -374,7 +346,7 @@ def show_settings():
 
             use_container_width=True,
 
-            disabled=not selected
+
         ):
 
             try:

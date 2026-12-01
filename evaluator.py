@@ -208,18 +208,6 @@ def evaluate_repeatedly(
     )
 
 
-    # --------------------------------------
-    # STANDARD DEVIATION
-    # --------------------------------------
-
-    standard_deviation = (
-
-        statistics.pstdev(scores)
-
-        if len(scores) > 1
-
-        else None
-    )
 
 
     # --------------------------------------
@@ -273,7 +261,6 @@ def evaluate_repeatedly(
             max(scores) if scores else None
         ),
 
-        "standard_deviation": standard_deviation,
 
         "pass_rate": (
             round(

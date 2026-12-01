@@ -129,19 +129,29 @@ DEFAULT_SETTINGS = {
 }
 
 
+DEFAULT_SETTINGS.update({
+    "contextual_correctness": metric_config("Contextual Correctness", [
+        "Identify factual claims and the question requirements.",
+        "Compare claims with the supplied reference context, not external knowledge.",
+        "Penalize contradictions and unsupported claims; reward appropriate uncertainty when context is insufficient."
+    ], ["INPUT", "ACTUAL_OUTPUT", "RETRIEVAL_CONTEXT"]),
+    "contextual_completeness": metric_config("Contextual Completeness", [
+        "Identify all parts of the question and relevant information in the reference context.",
+        "Check whether the response covers each answerable part, including important conditions.",
+        "Reward explicit acknowledgement of missing reference information; do not require invented facts."
+    ], ["INPUT", "ACTUAL_OUTPUT", "RETRIEVAL_CONTEXT"])
+})
+
 # ==========================================
 # VALIDATE SETTINGS
 # ==========================================
 
 def validate_settings(settings):
 
-    if not any(m["enabled"] for m in settings.values()):
-        raise ValueError("Select at least one metric.")
+    if not settings:
+        raise ValueError("Configure at least one metric.")
 
     for metric in settings.values():
-
-        if not metric["enabled"]:
-            continue
 
         name = metric["name"]
 
@@ -165,10 +175,13 @@ def validate_settings(settings):
                 f"{name} requires INPUT and ACTUAL_OUTPUT."
             )
 
+        if name in ["Correctness", "Completeness"] and "EXPECTED_OUTPUT" not in params:
+            raise ValueError(f"{name} requires EXPECTED_OUTPUT.")
+
         if name in [
             "Groundedness",
             "Faithfulness",
-            "Hallucination Resistance"
+            "Hallucination Resistance", "Contextual Correctness", "Contextual Completeness"
         ] and "RETRIEVAL_CONTEXT" not in params:
 
             raise ValueError(
@@ -221,6 +234,8 @@ def load_settings():
 
         settings = json.load(file)
 
+    for key in ("contextual_correctness", "contextual_completeness"):
+        settings.setdefault(key, deepcopy(DEFAULT_SETTINGS[key]))
     validate_settings(settings)
 
     return settings
