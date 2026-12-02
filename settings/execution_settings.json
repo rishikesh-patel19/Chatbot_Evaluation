@@ -1,5 +1,5 @@
 {
-    "number_of_runs": 3,
+    "number_of_runs": 2,
     "aggregation_method": "mean",
     "use_common_threshold": false,
     "common_threshold": 0.8

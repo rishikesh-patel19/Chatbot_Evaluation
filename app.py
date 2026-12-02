@@ -1,6 +1,5 @@
 from failure_analysis import recovery
 from html_report import generate_html_report
-import streamlit.components.v1 as components
 import streamlit as st
 import pandas as pd
 
@@ -11,13 +10,16 @@ import hashlib
 from html import escape
 from metric_recommender import recommend
 
+METRIC_RECOMMENDATION_VERSION = "dynamic-v4"
+
 from model_factory import (
     PROVIDERS,
     list_models,
     make_judge
 )
 
-from test_chatbot import generate_test_dataset
+from test_chatbot import prepare_test_dataset, generate_run_outputs
+import json
 
 from guardrails.engine import audit
 
@@ -96,7 +98,7 @@ with settings_col:
 
     if st.button(
         "Settings",
-        use_container_width=True
+        width="stretch"
     ):
 
         show_settings()
@@ -289,7 +291,7 @@ with quality:
 
         if st.button(
 
-            "Generate chatbot responses",
+            "Prepare test cases",
 
             disabled=(
                 mode == "Live chatbot"
@@ -304,11 +306,11 @@ with quality:
             try:
 
                 with st.spinner(
-                    "Generating chatbot responses..."
+                    "Preparing test cases..."
                 ):
 
                     st.session_state.generated = (
-                        generate_test_dataset(
+                        prepare_test_dataset(
                             [question] if question else None
                         )
                     )
@@ -341,7 +343,7 @@ with quality:
 
             target,
 
-            use_container_width=True
+            width="stretch"
         )
 
     # Each row has its own metric selection; duplicate IDs stay independent.
@@ -349,7 +351,7 @@ with quality:
     selected_pairs = {}
     selected = []
     if not target.empty:
-        signature = hashlib.sha256((mode + target.to_json(orient="split", default_handler=str) + str(settings)).encode()).hexdigest()[:16]
+        signature = hashlib.sha256((METRIC_RECOMMENDATION_VERSION + mode + target.to_json(orient="split", default_handler=str) + str(settings)).encode()).hexdigest()[:16]
         if st.session_state.get("metric_ui_signature") != signature:
             clear_report()
             st.session_state.metric_ui_signature = signature
@@ -360,7 +362,7 @@ with quality:
             for key, config in settings.items():
                 params = set(config["evaluation_params"])
                 missing = []
-                for field in ("question", "actual_output"):
+                for field in (("question", "actual_output") if mode == "CSV dataset" else ("question",)):
                     if not str(row.get(field, "")).strip():
                         missing.append(field)
                 if "EXPECTED_OUTPUT" in params and not str(row.get("expected_output", "")).strip():
@@ -393,9 +395,9 @@ with quality:
 
         st.caption("Recommended metrics are selected automatically. Edit any case to customize its evaluation.")
         left, middle, right = st.columns(3)
-        left.button("Smart selection", on_click=select_bulk, args=("smart",), use_container_width=True)
-        middle.button("All suitable", on_click=select_bulk, args=("all",), use_container_width=True)
-        right.button("Clear all", on_click=select_bulk, args=("clear",), use_container_width=True)
+        left.button("Smart selection", on_click=select_bulk, args=("smart",), width="stretch")
+        middle.button("All suitable", on_click=select_bulk, args=("all",), width="stretch")
+        right.button("Clear all", on_click=select_bulk, args=("clear",), width="stretch")
         for i, row in enumerate(rows):
             suitable = [key for key in keys if not eligibility[i, key]]
             case_id = str(row.get("id") or f"TC{i+1:02}")
@@ -409,7 +411,7 @@ with quality:
                     selection_key = metric_key(i, "selection")
                     current = st.session_state.get(selection_key, recommended)
                     st.write(", ".join(settings[k]["name"] for k in current if k in suitable) or "No metrics selected")
-                    st.caption(f"{len(current)} selected · {len(suitable)} suitable")
+                    st.caption(f"{len(current)} selected · {len(recommended)} recommended · {len(suitable)} suitable")
                 with st.expander("Edit metrics / Why these metrics?"):
                     st.caption("Recommended: " + (", ".join(settings[k]["name"] for k in recommended) or "None"))
                     st.write(reason)
@@ -469,7 +471,7 @@ with quality:
 
             hide_index=True,
 
-            use_container_width=True
+            width="stretch"
         )
 
     else:
@@ -488,6 +490,7 @@ with quality:
     # --------------------------------------
 
     st.subheader("6. Run evaluation")
+    st.caption("CSV mode evaluates the supplied response repeatedly." if mode == "CSV dataset" else f"Planned chatbot generations: {len(selected_pairs) * execution_settings['number_of_runs']} (shared by all judges and metrics).")
     st.caption(f"Planned metric executions: {pair_count * execution_settings['number_of_runs'] * len(providers)}")
     if st.button(
 
@@ -510,6 +513,18 @@ with quality:
         st.session_state.pop("report", None)
 
         reports = []
+        evaluation_target = target.copy()
+        if mode != "CSV dataset":
+            evaluation_target["run_outputs"] = ""
+            with st.spinner("Generating independent chatbot responses..."):
+                for position in selected_pairs:
+                    evaluation_target.iloc[position, evaluation_target.columns.get_loc("run_outputs")] = generate_run_outputs(
+                        evaluation_target.iloc[position], execution_settings["number_of_runs"])
+            for position in selected_pairs:
+                row = evaluation_target.iloc[position]
+                for detail in json.loads(row["run_outputs"]):
+                    if not detail.get("actual_output"):
+                        st.error(f"{row['id']} — Run {detail['run']}: {detail.get('generation_error') or 'No response generated'}")
 
         for provider, model in models.items():
 
@@ -517,7 +532,7 @@ with quality:
 
                 with st.spinner(
 
-                    f"Evaluating with {provider}..."
+                    f"Evaluating with {provider} — {model}..."
                 ):
 
                     judge = make_judge(
@@ -530,7 +545,7 @@ with quality:
                         for key, config in run_settings.items():
                             config["enabled"] = key in chosen
                         report = evaluate_dataset(
-                            df=target.iloc[[position]].copy(),
+                            df=evaluation_target.iloc[[position]].copy(),
                             judge=judge,
                             judge_label=f"{provider}/{model}",
                             settings=run_settings,
@@ -674,13 +689,13 @@ with quality:
                 value = result.get(column, "")
                 if column == "status":
                     status = str(value).upper()
-                    if status == "FAIL":
+                    if status in ("FAIL", "ERROR", "NOT_EVALUATED", "INCOMPLETE"):
                         reason = str(result.get("reason", "") or "")
                         if reason.strip().lower() in ("", "nan", "none"):
                             reason = "No evaluator reasoning was recorded."
-                        tip = (f"Score: {result.get('average_score', '—')} / Threshold: {result.get('threshold', '—')}\n\n"
+                        tip = (f"Average Score: {result.get('average_score', '—')} / Threshold: {result.get('threshold', '—')}\n\n"
                                f"Evaluator reasoning:\n{reason}\n\nRecommended action:\n{recovery(result)}")
-                        cell = f'<button type="button" class="failure-trigger" data-tip="{escape(tip, quote=True)}">FAIL</button>'
+                        cell = f'<button type="button" class="failure-trigger" data-tip="{escape(tip, quote=True)}">{escape(status)}</button>'
                     elif status == "PASS":
                         cell = '<span class="eval-pass">PASS</span>'
                     else:
@@ -711,8 +726,23 @@ document.querySelectorAll('.failure-trigger').forEach(el=>{el.setAttribute('aria
 tip.tabIndex=0;tip.addEventListener('mouseenter',cancel);tip.addEventListener('mouseleave',schedule);tip.addEventListener('focusin',cancel);tip.addEventListener('focusout',schedule);
 document.addEventListener('pointerdown',e=>{if(!tip.contains(e.target)&&!e.target.closest('.failure-trigger'))hide();});document.addEventListener('keydown',e=>{if(e.key==='Escape')hide();});window.addEventListener('scroll',e=>{if(e.target===tip||tip.contains(e.target))return;if(pinned)place();else schedule();},true);window.addEventListener('resize',place);
 """ + '</script></body></html>'
-        components.html(table_html, height=min(650, max(200, 52 + 38 * len(rows))), scrolling=True)
+        st.iframe(table_html, height=min(650, max(200, 52 + 38 * len(rows))))
 
+        with st.expander("Actual outputs and scores for each run"):
+            for _, item in report.iterrows():
+                st.markdown(f"**{item.get('id')} · {item.get('metric')} · {item.get('evaluator')}**")
+                st.caption(str(item.get("question", "")))
+                try:
+                    details = json.loads(item.get("execution_details", "[]"))
+                except (TypeError, ValueError):
+                    details = []
+                if not details:
+                    st.warning(str(item.get("reason") or "No run details recorded."))
+                for detail in details:
+                    st.caption(f"Run {detail['run']} | {detail['status']} | Score: {detail['score']}")
+                    st.text(detail.get("actual_output") or "No response generated")
+                    st.text(str(detail.get("reason", "")))
+                st.divider()
         with st.expander(
             "View Detailed Evaluation Report"
         ):
@@ -721,7 +751,7 @@ document.addEventListener('pointerdown',e=>{if(!tip.contains(e.target)&&!e.targe
 
                 report,
 
-                use_container_width=True
+                width="stretch"
             )
 
         
@@ -774,7 +804,7 @@ document.addEventListener('pointerdown',e=>{if(!tip.contains(e.target)&&!e.targe
                 )
 
             with st.expander("Preview professional HTML report"):
-                components.html(html_content, height=900, scrolling=True)
+                st.iframe(html_content, height=900)
 
         except Exception as error:
 

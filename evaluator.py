@@ -96,7 +96,8 @@ def evaluate_repeatedly(
     config,
     judge,
     test_case,
-    execution_settings
+    execution_settings,
+    run_outputs=None
 ):
 
     number_of_runs = int(
@@ -129,14 +130,20 @@ def evaluate_repeatedly(
 
     for run in range(1, number_of_runs + 1):
 
+        output = (run_outputs[run - 1] if run_outputs is not None else
+                  {"actual_output": test_case.actual_output, "generation_error": ""})
+        answer = output.get("actual_output", "")
         try:
-
+            if not answer.strip():
+                raise ValueError(output.get("generation_error") or "No chatbot response generated")
+            current_case = LLMTestCase(input=test_case.input, actual_output=answer,
+                expected_output=test_case.expected_output, retrieval_context=test_case.retrieval_context)
             metric = create_metric(
                 metric_config,
                 judge
             )
 
-            metric.measure(test_case)
+            metric.measure(current_case)
 
             if metric.score is None:
 
@@ -157,6 +164,8 @@ def evaluate_repeatedly(
             run_details.append({
 
                 "run": run,
+                "actual_output": answer,
+                "generation_error": output.get("generation_error", ""),
 
                 "score": score,
 
@@ -174,6 +183,8 @@ def evaluate_repeatedly(
             run_details.append({
 
                 "run": run,
+                "actual_output": answer,
+                "generation_error": output.get("generation_error", ""),
 
                 "score": None,
 
@@ -300,6 +311,7 @@ def evaluate_repeatedly(
 
         run = item["run"]
 
+        result[f"run_{run}_actual_output"] = item["actual_output"]
         result[f"run_{run}_score"] = item["score"]
 
         result[f"run_{run}_status"] = item["status"]
@@ -369,6 +381,10 @@ def evaluate_dataset(
             row.get("retrieval_context", "")
         )
 
+        raw_outputs = row.get("run_outputs", "")
+        run_outputs = json.loads(raw_outputs) if raw_outputs else None
+        if run_outputs is not None and len(run_outputs) != int(execution_settings["number_of_runs"]):
+            raise ValueError("Generated response count does not match configured runs")
         for metric_key, config in selected_metrics.items():
 
             threshold = float(
@@ -431,10 +447,10 @@ def evaluate_dataset(
                 # VALIDATE TEST CASE
                 # --------------------------
 
-                if not question or not actual_output:
+                if not question or (not actual_output and run_outputs is None):
 
                     result["reason"] = (
-                        "Question or actual output is missing."
+                        "Question is missing." if not question else "No actual output or independent run outputs received. Check app.py generation and evaluator version."
                     )
 
                     results.append(result)
@@ -484,7 +500,7 @@ def evaluate_dataset(
 
                     input=question,
 
-                    actual_output=actual_output,
+                    actual_output=actual_output or "Pending independent response",
 
                     expected_output=expected_output or None,
 
@@ -504,10 +520,13 @@ def evaluate_dataset(
 
                     test_case=test_case,
 
-                    execution_settings=execution_settings
+                    execution_settings=execution_settings,
+                    run_outputs=run_outputs
                 )
 
                 result.update(repeated_result)
+                if run_outputs is not None:
+                    result["actual_output"] = "See individual run outputs"
 
             except Exception as error:
 

@@ -158,3 +158,26 @@ def generate_test_dataset(questions=None):
         })
 
     return pd.DataFrame(rows)
+
+
+def prepare_test_dataset(questions=None):
+    """Prepare cases without spending chatbot API calls."""
+    return pd.DataFrame([dict(id=f"TC{i:02}", question=q, actual_output="",
+        retrieval_context=getattr(chatbot, "KNOWLEDGE_BASE", ""))
+        for i, q in enumerate(QUESTIONS if questions is None else questions, 1)])
+
+
+def generate_run_outputs(row, number_of_runs):
+    """Generate once per run, shared by all metrics and judges."""
+    import json
+    outputs = []
+    for run in range(1, int(number_of_runs) + 1):
+        start = time.perf_counter()
+        try:
+            answer = generate_response(str(row["question"]))
+            error = ""
+        except Exception as exc:
+            answer, error = "", str(exc)
+        outputs.append(dict(run=run, actual_output=answer, generation_error=error,
+                            response_time=round(time.perf_counter()-start, 3)))
+    return json.dumps(outputs, ensure_ascii=False)
