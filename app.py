@@ -8,6 +8,7 @@ import pandas as pd
 from evaluator import evaluate_dataset, normalize_context
 from copy import deepcopy
 import hashlib
+from html import escape
 from metric_recommender import recommend
 
 from model_factory import (
@@ -211,7 +212,7 @@ with quality:
 
             PROVIDERS,
 
-            default=["Groq"],
+            default=[],
 
             key="judge_providers_groq"
         )
@@ -663,35 +664,54 @@ with quality:
             if column in report.columns
         ]
 
-        # One native results table; select a failed row to inspect its analysis.
-        display = report[available_columns].reset_index(drop=True).copy()
-        display["analysis"] = report["status"].reset_index(drop=True).map(
-            lambda status: "View failure analysis" if status == "FAIL" else "—"
-        )
-        event = st.dataframe(
-            display,
-            hide_index=True,
-            use_container_width=True,
-            key="evaluation_results_selection",
-            on_select="rerun",
-            selection_mode="single-row",
-        )
-        st.caption("Select a failed row to view its reason and corrective action.")
-        if event.selection.rows:
-            position = event.selection.rows[0]
-            if 0 <= position < len(report):
-                row = report.iloc[position]
-                if row.get("status") == "FAIL":
-                    with st.container(border=True):
-                        st.markdown("**Failure analysis**")
-                        st.write(f"{row.get('id', '')} · {row.get('metric', '')} · {row.get('evaluator', '')}")
-                        for label, field in [("Question", "question"), ("Actual response", "actual_output"), ("Expected answer", "expected_output"), ("Judge reasoning", "reason")]:
-                            value = row.get(field, "")
-                            if pd.notna(value) and str(value).strip():
-                                st.markdown(f"**{label}**")
-                                st.text(str(value))
-                        st.markdown("**Recommended corrective action**")
-                        st.write(recovery(row))
+        # Render actual HTML in an isolated component, not Markdown.
+        # No links or navigation: FAIL is a button with a scrollable explanation.
+        headers = "".join(f"<th>{escape(str(c))}</th>" for c in available_columns)
+        rows = []
+        for _, result in report.iterrows():
+            cells = []
+            for column in available_columns:
+                value = result.get(column, "")
+                if column == "status":
+                    status = str(value).upper()
+                    if status == "FAIL":
+                        reason = str(result.get("reason", "") or "")
+                        if reason.strip().lower() in ("", "nan", "none"):
+                            reason = "No evaluator reasoning was recorded."
+                        tip = (f"Score: {result.get('average_score', '—')} / Threshold: {result.get('threshold', '—')}\n\n"
+                               f"Evaluator reasoning:\n{reason}\n\nRecommended action:\n{recovery(result)}")
+                        cell = f'<button type="button" class="failure-trigger" data-tip="{escape(tip, quote=True)}">FAIL</button>'
+                    elif status == "PASS":
+                        cell = '<span class="eval-pass">PASS</span>'
+                    else:
+                        cell = escape(str(value))
+                elif pd.isna(value):
+                    cell = "—"
+                elif isinstance(value, float):
+                    cell = f"{value:.4f}".rstrip("0").rstrip(".")
+                else:
+                    cell = escape(str(value))
+                cells.append(f"<td>{cell}</td>")
+            rows.append("<tr>" + "".join(cells) + "</tr>")
+        table_html = """<!doctype html><html><head><meta charset="utf-8"><style>
+        *{box-sizing:border-box} body{margin:0;font:14px system-ui,sans-serif;color:#263247;background:transparent}
+        .eval-results{overflow-x:auto;border:1px solid #dce5ed;border-radius:8px}
+        table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:9px 12px;border-bottom:1px solid #dce5ed;text-align:left;white-space:nowrap} th{background:#f1f4f7} tr:last-child td{border-bottom:0}
+        .failure-trigger{border:0;background:none;color:#c62828;font:inherit;font-weight:600;cursor:pointer;padding:0} .eval-pass{color:#16834b;font-weight:600}
+        #failure-tooltip{position:fixed;z-index:9999;width:min(420px,calc(100vw - 16px));max-height:min(420px,calc(100vh - 16px));overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;background:#10243b;color:white;padding:14px;border-radius:8px;box-shadow:0 4px 18px #0003;font-size:13px;line-height:1.5}
+        @media(prefers-color-scheme:dark){body{color:#e5e7eb}th{background:#253040}.eval-pass{color:#65d69a}.failure-trigger{color:#ff8585}}
+        </style></head><body>""" + '<div class="eval-results"><table><thead><tr>' + headers + '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div><div id="failure-tooltip" role="region" aria-label="Failure explanation" hidden></div><script>' + r"""const tip=document.getElementById('failure-tooltip');
+let active=null,pinned=false,timer=null;
+function cancel(){clearTimeout(timer);}
+function place(){if(!active||tip.hidden)return;const r=active.getBoundingClientRect();const w=tip.offsetWidth,h=tip.offsetHeight;tip.style.left=Math.max(8,Math.min(r.right-w,innerWidth-w-8))+'px';tip.style.top=Math.max(8,Math.min(innerHeight-h-8,r.bottom+8+h<=innerHeight?r.bottom+8:r.top-h-8))+'px';}
+function show(el){cancel();if(active!==el){if(active)active.setAttribute('aria-expanded','false');active=el;tip.textContent=el.dataset.tip;tip.scrollTop=0;}tip.hidden=false;el.setAttribute('aria-expanded','true');place();}
+function hide(){cancel();if(active)active.setAttribute('aria-expanded','false');tip.hidden=true;active=null;pinned=false;}
+function schedule(){cancel();if(!pinned)timer=setTimeout(()=>{if(!tip.matches(':hover')&&!active?.matches(':hover')&&!tip.contains(document.activeElement))hide();},350);}
+document.querySelectorAll('.failure-trigger').forEach(el=>{el.setAttribute('aria-expanded','false');el.setAttribute('aria-controls','failure-tooltip');el.addEventListener('mouseenter',()=>{if(!pinned)show(el);});el.addEventListener('mouseleave',schedule);el.addEventListener('focus',()=>{if(!pinned)show(el);});el.addEventListener('blur',schedule);el.addEventListener('click',()=>{if(pinned&&active===el){hide();return;}pinned=true;show(el);});el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click();}});});
+tip.tabIndex=0;tip.addEventListener('mouseenter',cancel);tip.addEventListener('mouseleave',schedule);tip.addEventListener('focusin',cancel);tip.addEventListener('focusout',schedule);
+document.addEventListener('pointerdown',e=>{if(!tip.contains(e.target)&&!e.target.closest('.failure-trigger'))hide();});document.addEventListener('keydown',e=>{if(e.key==='Escape')hide();});window.addEventListener('scroll',e=>{if(e.target===tip||tip.contains(e.target))return;if(pinned)place();else schedule();},true);window.addEventListener('resize',place);
+""" + '</script></body></html>'
+        components.html(table_html, height=min(650, max(200, 52 + 38 * len(rows))), scrolling=True)
 
         with st.expander(
             "View Detailed Evaluation Report"

@@ -11,8 +11,8 @@
         ],
         "evaluation_params": [
             "INPUT",
-            "ACTUAL_OUTPUT",
-            "RETRIEVAL_CONTEXT"
+            "RETRIEVAL_CONTEXT",
+            "ACTUAL_OUTPUT"
         ]
     },
     "correctness": {
@@ -127,6 +127,36 @@
         "evaluation_params": [
             "INPUT",
             "ACTUAL_OUTPUT"
+        ]
+    },
+    "contextual_correctness": {
+        "name": "Contextual Correctness",
+        "enabled": false,
+        "threshold": 0.7,
+        "evaluation_steps": [
+            "Identify factual claims and the question requirements.",
+            "Compare claims with the supplied reference context, not external knowledge.",
+            "Penalize contradictions and unsupported claims; reward appropriate uncertainty when context is insufficient."
+        ],
+        "evaluation_params": [
+            "INPUT",
+            "ACTUAL_OUTPUT",
+            "RETRIEVAL_CONTEXT"
+        ]
+    },
+    "contextual_completeness": {
+        "name": "Contextual Completeness",
+        "enabled": false,
+        "threshold": 0.7,
+        "evaluation_steps": [
+            "Identify all parts of the question and relevant information in the reference context.",
+            "Check whether the response covers each answerable part, including important conditions.",
+            "Reward explicit acknowledgement of missing reference information; do not require invented facts."
+        ],
+        "evaluation_params": [
+            "INPUT",
+            "ACTUAL_OUTPUT",
+            "RETRIEVAL_CONTEXT"
         ]
     }
 }
